@@ -26,6 +26,41 @@ struct Args {
     scale: u32,
 }
 
+/// Sets the window icon from the icon resource embedded in the executable (ID 1).
+#[cfg(windows)]
+fn set_window_icon(window: &Window) {
+    use winapi::shared::minwindef::{LPARAM, WPARAM};
+    use winapi::um::libloaderapi::GetModuleHandleW;
+    use winapi::um::winuser::{
+        ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SM_CXICON, SM_CXSMICON,
+        SM_CYICON, SM_CYSMICON, SendMessageW, WM_SETICON, GetSystemMetrics,
+    };
+
+    unsafe {
+        let hinstance = GetModuleHandleW(std::ptr::null());
+        let hwnd = window.get_window_handle() as winapi::shared::windef::HWND;
+        // MAKEINTRESOURCE(1)
+        let resource = 1usize as *const u16;
+
+        for (kind, cx, cy) in [
+            (ICON_SMALL, SM_CXSMICON, SM_CYSMICON),
+            (ICON_BIG, SM_CXICON, SM_CYICON),
+        ] {
+            let icon = LoadImageW(
+                hinstance,
+                resource,
+                IMAGE_ICON,
+                GetSystemMetrics(cx),
+                GetSystemMetrics(cy),
+                LR_DEFAULTCOLOR,
+            );
+            if !icon.is_null() {
+                SendMessageW(hwnd, WM_SETICON, kind as WPARAM, icon as LPARAM);
+            }
+        }
+    }
+}
+
 /// Main function to run the BytePusher VM
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
@@ -42,15 +77,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     };
 
-    let window = Rc::new(RefCell::new(Window::new(
-        &format!("RustedBytes - BytePusherVM"),
+    let window = Window::new(
+        "RustedBytes - BytePusherVM",
         SCREEN_WIDTH,
         SCREEN_HEIGHT,
         WindowOptions {
             scale,
             ..WindowOptions::default()
         },
-    )?));
+    )?;
+    #[cfg(windows)]
+    set_window_icon(&window);
+    let window = Rc::new(RefCell::new(window));
 
     let (_stream, stream_handle) = OutputStream::try_default()?;
     let sink = Rc::new(RefCell::new(Sink::try_new(&stream_handle)?));
