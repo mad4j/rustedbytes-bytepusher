@@ -1,21 +1,11 @@
 use crate::memory::Memory;
-use crate::vm::{MEMORY_SIZE, PROGRAM_COUNTER_ADDR};
+use crate::vm::PROGRAM_COUNTER_ADDR;
 use std::cell::RefCell;
 use std::rc::Rc;
 
 pub struct Cpu {
     program_counter: usize,
     pub memory: Rc<RefCell<Memory>>,
-}
-
-impl Default for Cpu {
-    fn default() -> Self {
-        // Initialize the CPU with a program counter and memory
-        Self {
-            program_counter: 0x200,
-            memory: Rc::new(RefCell::new(Memory::new(MEMORY_SIZE))),
-        }
-    }
 }
 
 impl Cpu {

@@ -1,4 +1,3 @@
-#![allow(dead_code)]
 use std::ops::{Index, IndexMut, Range};
 
 pub struct Memory {

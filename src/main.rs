@@ -5,15 +5,7 @@ use rodio::{OutputStream, Sink};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-mod audio;
-mod cpu;
-mod keyboard;
-mod memory;
-mod screen;
-mod vm;
-
-use crate::vm::SCREEN_HEIGHT;
-use crate::vm::SCREEN_WIDTH;
+use rustedbytes_bytepusher::vm::{self, SCREEN_HEIGHT, SCREEN_WIDTH};
 
 /// Command-line arguments for the BytePusher VM
 #[derive(Parser, Debug)]
@@ -40,7 +32,7 @@ fn set_window_icon(window: &Window) {
         let hinstance = GetModuleHandleW(std::ptr::null());
         let hwnd = window.get_window_handle() as winapi::shared::windef::HWND;
         // MAKEINTRESOURCE(1)
-        let resource = 1usize as *const u16;
+        let resource = std::ptr::without_provenance::<u16>(1);
 
         for (kind, cx, cy) in [
             (ICON_SMALL, SM_CXSMICON, SM_CYSMICON),
