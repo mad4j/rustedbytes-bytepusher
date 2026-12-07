@@ -1,11 +1,9 @@
 use minifb::Window;
 use rodio::Sink;
 use spin_sleep::SpinSleeper;
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use crate::audio::AudioHandler;
+use crate::audio::{AudioConfig, AudioHandler};
 use crate::cpu::Cpu;
 use crate::keyboard::KeyboardHandler;
 use crate::memory::Memory;
@@ -28,7 +26,7 @@ pub const PROGRAM_COUNTER_ADDR: usize = 0x000002;
 pub const SCREEN_REGISTER_ADDR: usize = 0x000005;
 pub const AUDIO_REGISTER_ADDR: usize = 0x000006;
 
-pub const FRAME_RATE: u32 = 60; // 60 frames per second
+pub const FRAME_RATE: u32 = 60; // default frames per second
 
 /// Key used to save a screenshot (the letter keys are reserved for the BytePusher keypad).
 pub const SCREENSHOT_KEY: minifb::Key = minifb::Key::F12;
@@ -36,98 +34,81 @@ pub const SCREENSHOT_KEY: minifb::Key = minifb::Key::F12;
 const WARNING_INTERVAL: Duration = Duration::from_secs(1);
 
 /// VirtualMachine struct encapsulates the components of the BytePusher VM.
-/// It includes the CPU, memory, audio handler, keyboard handler, and screen handler.
+/// It owns the window, the audio sink, the memory and the handlers operating on them.
 pub struct VirtualMachine {
-    pub _window: Rc<RefCell<Window>>,
-    pub _sink: Rc<RefCell<Sink>>,
+    pub window: Window,
+    pub sink: Sink,
     pub cpu: Cpu,
-    pub memory: Rc<RefCell<Memory>>,
+    pub memory: Memory,
     pub audio_handler: AudioHandler,
     pub keyboard_handler: KeyboardHandler,
     pub screen_handler: ScreenHandler,
+    frame_rate: u32,
 }
 
 /// Implementation of the VirtualMachine
 /// This struct encapsulates the VM's components and provides methods to load ROMs and process frames.
-/// It includes the CPU, memory, audio handler, keyboard handler, and screen handler.
 impl VirtualMachine {
-    pub fn new(window: Rc<RefCell<Window>>, sink: Rc<RefCell<Sink>>) -> Self {
-        // Initialize the memory with a size of MEMORY_SIZE
-        let memory = Rc::new(RefCell::new(Memory::new(MEMORY_SIZE + MEMORY_PADDING)));
-
-        // Initialize the CPU with the memory
-        let cpu = Cpu::new(Rc::clone(&memory));
-
-        // Initialize the audio handler with the memory and sink
-        let audio_handler =
-            AudioHandler::new(AUDIO_REGISTER_ADDR, Rc::clone(&memory), Rc::clone(&sink));
-
-        // Initialize the keyboard handler with the memory and window
-        let keyboard_handler = KeyboardHandler::new(
-            KEYBOARD_REGISTER_ADDR,
-            Rc::clone(&window),
-            Rc::clone(&memory),
-        );
-
-        // Initialize the screen handler with the memory and window
-        let screen_handler =
-            ScreenHandler::new(SCREEN_REGISTER_ADDR, Rc::clone(&memory), Rc::clone(&window));
-
-        // Return the new VirtualMachine instance
+    pub fn new(window: Window, sink: Sink, frame_rate: u32) -> Self {
         Self {
-            _window: window,
-            _sink: sink,
-            cpu,
-            memory,
-            audio_handler,
-            keyboard_handler,
-            screen_handler,
+            window,
+            sink,
+            cpu: Cpu::new(),
+            memory: Memory::new(MEMORY_SIZE + MEMORY_PADDING),
+            audio_handler: AudioHandler::new(
+                AUDIO_REGISTER_ADDR,
+                AudioConfig::for_frame_rate(frame_rate),
+            ),
+            keyboard_handler: KeyboardHandler::new(KEYBOARD_REGISTER_ADDR),
+            screen_handler: ScreenHandler::new(SCREEN_REGISTER_ADDR),
+            frame_rate,
         }
     }
 
     /// Load a ROM file into the VM's memory.
     pub fn load_rom(&mut self, file_path: &str) -> Result<(), Box<dyn std::error::Error>> {
-        let rom_data = std::fs::read(file_path)?;
+        let rom_data =
+            std::fs::read(file_path).map_err(|e| format!("cannot read ROM '{file_path}': {e}"))?;
         validate_rom_size(rom_data.len())?;
-        self.memory.borrow_mut().copy_from(0, &rom_data);
+        self.memory.copy_from(0, &rom_data);
         Ok(())
     }
 
     /// Process a single frame of the VM, handling input, CPU ticks, audio, and rendering.
     pub fn process_frame(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         // Handle keyboard events
-        self.keyboard_handler.handle_events();
+        self.keyboard_handler
+            .handle_events(&self.window, &mut self.memory);
 
         // process the CPU instructions
-        self.cpu.tick();
+        self.cpu.tick(&mut self.memory);
 
         // Append audio samples from the memory to the audio sink
-        self.audio_handler.append_samples();
+        self.audio_handler.append_samples(&self.memory, &self.sink);
 
         // Render the screen frame
-        self.screen_handler.render_frame()?;
+        self.screen_handler
+            .render_frame(&self.memory, &mut self.window)?;
 
         Ok(())
     }
 
     pub fn run(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        let frame_duration = Duration::from_secs_f64(1.0 / FRAME_RATE as f64);
+        let frame_duration = Duration::from_secs_f64(1.0 / self.frame_rate as f64);
         let sleeper = SpinSleeper::default();
         let mut next_frame = Instant::now() + frame_duration;
         let mut last_warning: Option<Instant> = None;
         let mut screenshot_index = 1;
         // Main loop for the VM
-        while self._window.borrow().is_open()
-            && !self._window.borrow().is_key_down(minifb::Key::Escape)
-        {
+        while self.window.is_open() && !self.window.is_key_down(minifb::Key::Escape) {
             self.process_frame()?;
             // Save a screenshot when the screenshot key is pressed
             if self
-                ._window
-                .borrow()
+                .window
                 .is_key_pressed(SCREENSHOT_KEY, minifb::KeyRepeat::No)
             {
-                self.screen_handler.save_screen_png(screenshot_index)?;
+                self.screen_handler
+                    .save_screen_png(&self.memory, screenshot_index)?;
                 screenshot_index += 1;
             }
             let now = Instant::now();

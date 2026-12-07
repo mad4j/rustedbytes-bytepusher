@@ -1,6 +1,4 @@
 use minifb::{Key, Window};
-use std::cell::RefCell;
-use std::rc::Rc;
 
 use crate::memory::Memory;
 
@@ -26,34 +24,20 @@ pub const KEY_MAP: [(Key, u8); 16] = [
 
 pub struct KeyboardHandler {
     memory_register_addr: usize,
-    memory: Rc<RefCell<Memory>>,
-    window: Rc<RefCell<Window>>,
 }
 
 impl KeyboardHandler {
-    pub fn new(
-        memory_register_addr: usize,
-        window: Rc<RefCell<Window>>,
-        memory: Rc<RefCell<Memory>>,
-    ) -> Self {
+    pub fn new(memory_register_addr: usize) -> Self {
         Self {
-            memory,
             memory_register_addr,
-            window,
         }
     }
 
     /// Samples the current state of the keys, so a key can never remain stuck
     /// if its release event is lost (e.g. when the window loses focus).
-    pub fn handle_events(&mut self) {
-        let keyboard_state = {
-            let window = self.window.borrow();
-            Self::keyboard_state(|key| window.is_key_down(key))
-        };
-
-        self.memory
-            .borrow_mut()
-            .write_16_bits(self.memory_register_addr, keyboard_state);
+    pub fn handle_events(&self, window: &Window, memory: &mut Memory) {
+        let keyboard_state = Self::keyboard_state(|key| window.is_key_down(key));
+        memory.write_16_bits(self.memory_register_addr, keyboard_state);
     }
 
     /// Builds the 16-bit keyboard register from a key-down predicate.

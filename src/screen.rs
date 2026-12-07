@@ -1,57 +1,50 @@
-use std::{cell::RefCell, rc::Rc};
-
 use crate::{
     memory::Memory,
     vm::{SCREEN_BUFFER_SIZE, SCREEN_HEIGHT, SCREEN_WIDTH},
 };
 use image::{ImageBuffer, Rgb};
+use minifb::Window;
 
 pub struct ScreenHandler {
     pub palette: [u32; 256],
     pub memory_register_addr: usize,
-    pub memory: Rc<RefCell<Memory>>,
-    pub window: Rc<RefCell<minifb::Window>>,
+    /// Reusable ARGB buffer, so no allocation or intermediate copy is needed per frame.
+    frame: Vec<u32>,
 }
 
 impl ScreenHandler {
-    pub fn new(
-        memory_register_addr: usize,
-        memory: Rc<RefCell<Memory>>,
-        window: Rc<RefCell<minifb::Window>>,
-    ) -> Self {
-        let palette = Self::init_palette();
-
+    pub fn new(memory_register_addr: usize) -> Self {
         Self {
-            palette,
+            palette: Self::init_palette(),
             memory_register_addr,
-            memory,
-            window,
+            frame: vec![0; SCREEN_BUFFER_SIZE],
         }
     }
 
-    pub fn render_frame(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        let new_frame = self.get_screen_buffer();
+    pub fn render_frame(
+        &mut self,
+        memory: &Memory,
+        window: &mut Window,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pixels = Self::screen_pixels(memory, self.memory_register_addr);
 
-        let mut screen = [0u32; SCREEN_BUFFER_SIZE];
+        for (screen_pixel, &pixel) in self.frame.iter_mut().zip(pixels) {
+            *screen_pixel = self.palette[pixel as usize];
+        }
 
-        screen
-            .iter_mut()
-            .zip(new_frame.iter())
-            .for_each(|(screen_pixel, &frame_pixel)| {
-                *screen_pixel = self.palette[frame_pixel as usize];
-            });
-
-        self.window
-            .borrow_mut()
-            .update_with_buffer(&screen, SCREEN_WIDTH, SCREEN_HEIGHT)?;
+        window.update_with_buffer(&self.frame, SCREEN_WIDTH, SCREEN_HEIGHT)?;
 
         Ok(())
     }
 
-    pub fn save_screen_png(&self, file_index: u32) -> Result<(), Box<dyn std::error::Error>> {
-        let buffer = self.get_screen_buffer();
+    pub fn save_screen_png(
+        &self,
+        memory: &Memory,
+        file_index: u32,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pixels = Self::screen_pixels(memory, self.memory_register_addr);
         let mut img_buf = ImageBuffer::new(SCREEN_WIDTH as u32, SCREEN_HEIGHT as u32);
-        for (i, pixel) in buffer.iter().enumerate() {
+        for (i, pixel) in pixels.iter().enumerate() {
             let color = self.palette[*pixel as usize];
             let r = ((color >> 16) & 0xFF) as u8;
             let g = ((color >> 8) & 0xFF) as u8;
@@ -65,6 +58,7 @@ impl ScreenHandler {
         Ok(())
     }
 
+    /// Web-safe palette: 216 colors, the remaining entries are black.
     fn init_palette() -> [u32; 256] {
         let mut palette: [u32; 256] = [0; 256];
         for (idx, val) in palette.iter_mut().enumerate() {
@@ -78,12 +72,40 @@ impl ScreenHandler {
         palette
     }
 
-    fn get_screen_buffer(&self) -> [u8; SCREEN_BUFFER_SIZE] {
-        let mem = self.memory.borrow();
-        let graphics_addr = (mem[self.memory_register_addr] as usize) << 16;
-        let new_frame = &mem[graphics_addr..graphics_addr + SCREEN_BUFFER_SIZE];
-        let mut arr = [0u8; SCREEN_BUFFER_SIZE];
-        arr.copy_from_slice(new_frame);
-        arr
+    /// Borrows the pixel data of the current frame directly from memory.
+    fn screen_pixels(memory: &Memory, register_addr: usize) -> &[u8] {
+        let graphics_addr = (memory[register_addr] as usize) << 16;
+        &memory[graphics_addr..graphics_addr + SCREEN_BUFFER_SIZE]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vm::{MEMORY_SIZE, SCREEN_REGISTER_ADDR};
+
+    #[test]
+    fn palette_is_web_safe_then_black() {
+        let palette = ScreenHandler::init_palette();
+        assert_eq!(palette[0], 0x000000);
+        assert_eq!(palette[1], 0x000033);
+        assert_eq!(palette[6], 0x003300);
+        assert_eq!(palette[36], 0x330000);
+        assert_eq!(palette[215], 0xFFFFFF);
+        assert!(palette[216..].iter().all(|&c| c == 0));
+    }
+
+    #[test]
+    fn screen_pixels_follow_screen_register() {
+        let mut mem = Memory::new(MEMORY_SIZE);
+        mem[SCREEN_REGISTER_ADDR] = 0x02;
+        mem[0x02_0000] = 7;
+        mem[0x02_0000 + SCREEN_BUFFER_SIZE - 1] = 9;
+
+        let pixels = ScreenHandler::screen_pixels(&mem, SCREEN_REGISTER_ADDR);
+
+        assert_eq!(pixels.len(), SCREEN_BUFFER_SIZE);
+        assert_eq!(pixels[0], 7);
+        assert_eq!(pixels[SCREEN_BUFFER_SIZE - 1], 9);
     }
 }

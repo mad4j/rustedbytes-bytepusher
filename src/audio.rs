@@ -2,8 +2,6 @@ use crate::memory::Memory;
 use crate::vm::{AUDIO_BUFFER_SIZE, AUDIO_SAMPLES_PER_SECOND};
 
 use rodio::{Sink, cpal::Sample, source::Source};
-use std::cell::RefCell;
-use std::rc::Rc;
 use std::time::Duration;
 
 /// Configurazione per l'audio
@@ -22,6 +20,16 @@ impl Default for AudioConfig {
     }
 }
 
+impl AudioConfig {
+    /// Un buffer da `AUDIO_BUFFER_SIZE` campioni per frame: la frequenza segue il frame rate.
+    pub fn for_frame_rate(frame_rate: u32) -> Self {
+        Self {
+            sample_rate: AUDIO_BUFFER_SIZE as u32 * frame_rate,
+            ..Self::default()
+        }
+    }
+}
+
 /// Numero massimo di buffer in coda nel sink (~16 ms ciascuno) prima di scartare i nuovi.
 pub const MAX_QUEUED_BUFFERS: usize = 4;
 
@@ -32,40 +40,30 @@ fn should_append(queued_buffers: usize) -> bool {
 pub struct AudioHandler {
     config: AudioConfig,
     memory_register_addr: usize,
-    memory: Rc<RefCell<Memory>>,
-    sink: Rc<RefCell<Sink>>,
 }
 
 impl AudioHandler {
-    pub fn new(
-        memory_register_addr: usize,
-        memory: Rc<RefCell<Memory>>,
-        sink: Rc<RefCell<Sink>>,
-    ) -> Self {
+    pub fn new(memory_register_addr: usize, config: AudioConfig) -> Self {
         Self {
-            config: AudioConfig::default(),
-            memory,
+            config,
             memory_register_addr,
-            sink,
         }
     }
 
     /// Recupera il buffer dalla memoria e lo aggiunge al sink.
     /// I buffer silenziosi vengono accodati comunque, per non perdere la sincronia con il video;
     /// il buffer viene scartato solo se il sink ha già troppi buffer in coda (latenza crescente).
-    pub fn append_samples(&self) {
-        let sink = self.sink.borrow_mut();
+    pub fn append_samples(&self, memory: &Memory, sink: &Sink) {
         if !should_append(sink.len()) {
             return;
         }
-        let source = SampleBufferSource::new(self.get_sample_buffer(), self.config.clone());
+        let source = SampleBufferSource::new(self.get_sample_buffer(memory), self.config.clone());
         sink.append(source);
     }
 
-    pub fn get_sample_buffer(&self) -> [u8; AUDIO_BUFFER_SIZE] {
-        let mem = self.memory.borrow();
-        let audio_addr = (mem.read_16_bits(self.memory_register_addr) as usize) << 8;
-        let sample_buffer = &mem[audio_addr..audio_addr + AUDIO_BUFFER_SIZE];
+    pub fn get_sample_buffer(&self, memory: &Memory) -> [u8; AUDIO_BUFFER_SIZE] {
+        let audio_addr = (memory.read_16_bits(self.memory_register_addr) as usize) << 8;
+        let sample_buffer = &memory[audio_addr..audio_addr + AUDIO_BUFFER_SIZE];
         let mut arr = [0u8; AUDIO_BUFFER_SIZE];
         arr.copy_from_slice(sample_buffer);
         arr
@@ -146,6 +144,15 @@ mod tests {
     fn source_yields_whole_buffer_then_ends() {
         let source = SampleBufferSource::new([0u8, 1, 2, 3], AudioConfig::default());
         assert_eq!(source.count(), 4);
+    }
+
+    #[test]
+    fn sample_rate_follows_frame_rate() {
+        assert_eq!(
+            AudioConfig::for_frame_rate(60).sample_rate,
+            AUDIO_SAMPLES_PER_SECOND
+        );
+        assert_eq!(AudioConfig::for_frame_rate(120).sample_rate, 30720);
     }
 
     #[test]
