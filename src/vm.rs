@@ -1,13 +1,17 @@
-use minifb::Window;
+use minifb::{Key, KeyRepeat, Scale, Window};
 use rodio::Sink;
 use spin_sleep::SpinSleeper;
+use std::error::Error;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::audio::{AudioConfig, AudioHandler};
 use crate::cpu::Cpu;
-use crate::keyboard::KeyboardHandler;
+use crate::keyboard::{KeyMap, KeyboardHandler};
 use crate::memory::Memory;
 use crate::screen::ScreenHandler;
+use crate::state;
+use crate::window::{WINDOW_TITLE, create_window};
 
 pub const MEMORY_SIZE: usize = 16 * 1024 * 1024; // 16 MiB of memory
 /// Extra bytes after the addressable space, so an instruction located at the very
@@ -28,10 +32,39 @@ pub const AUDIO_REGISTER_ADDR: usize = 0x000006;
 
 pub const FRAME_RATE: u32 = 60; // default frames per second
 
-/// Key used to save a screenshot (the letter keys are reserved for the BytePusher keypad).
-pub const SCREENSHOT_KEY: minifb::Key = minifb::Key::F12;
+// Emulator controls. None of them is a BytePusher keypad key.
+pub const PAUSE_KEY: Key = Key::P;
+pub const STEP_KEY: Key = Key::N;
+pub const RESET_KEY: Key = Key::F5;
+pub const SAVE_STATE_KEY: Key = Key::F6;
+pub const LOAD_STATE_KEY: Key = Key::F7;
+pub const FULLSCREEN_KEY: Key = Key::F11;
+pub const SCREENSHOT_KEY: Key = Key::F12;
 
 const WARNING_INTERVAL: Duration = Duration::from_secs(1);
+const FPS_INTERVAL: Duration = Duration::from_secs(1);
+
+/// Runtime configuration of the virtual machine.
+pub struct VmConfig {
+    pub frame_rate: u32,
+    pub scale: Scale,
+    pub fullscreen: bool,
+    pub key_map: KeyMap,
+    /// False when no audio device is playing the sink (muted or unavailable).
+    pub audio_enabled: bool,
+}
+
+impl Default for VmConfig {
+    fn default() -> Self {
+        Self {
+            frame_rate: FRAME_RATE,
+            scale: Scale::X1,
+            fullscreen: false,
+            key_map: KeyMap::default(),
+            audio_enabled: true,
+        }
+    }
+}
 
 /// VirtualMachine struct encapsulates the components of the BytePusher VM.
 /// It owns the window, the audio sink, the memory and the handlers operating on them.
@@ -44,12 +77,19 @@ pub struct VirtualMachine {
     pub keyboard_handler: KeyboardHandler,
     pub screen_handler: ScreenHandler,
     frame_rate: u32,
+    scale: Scale,
+    fullscreen: bool,
+    paused: bool,
+    audio_enabled: bool,
+    /// Copy of the loaded ROM, used to restart it on reset.
+    rom: Vec<u8>,
+    state_path: PathBuf,
 }
 
 /// Implementation of the VirtualMachine
 /// This struct encapsulates the VM's components and provides methods to load ROMs and process frames.
 impl VirtualMachine {
-    pub fn new(window: Window, sink: Sink, frame_rate: u32) -> Self {
+    pub fn new(window: Window, sink: Sink, config: VmConfig) -> Self {
         Self {
             window,
             sink,
@@ -57,25 +97,85 @@ impl VirtualMachine {
             memory: Memory::new(MEMORY_SIZE + MEMORY_PADDING),
             audio_handler: AudioHandler::new(
                 AUDIO_REGISTER_ADDR,
-                AudioConfig::for_frame_rate(frame_rate),
+                AudioConfig::for_frame_rate(config.frame_rate),
             ),
-            keyboard_handler: KeyboardHandler::new(KEYBOARD_REGISTER_ADDR),
+            keyboard_handler: KeyboardHandler::new(KEYBOARD_REGISTER_ADDR, config.key_map),
             screen_handler: ScreenHandler::new(SCREEN_REGISTER_ADDR),
-            frame_rate,
+            frame_rate: config.frame_rate,
+            scale: config.scale,
+            fullscreen: config.fullscreen,
+            paused: false,
+            audio_enabled: config.audio_enabled,
+            rom: Vec::new(),
+            state_path: state::state_path_for("bytepusher".as_ref()),
         }
     }
 
     /// Load a ROM file into the VM's memory.
-    pub fn load_rom(&mut self, file_path: &str) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn load_rom(&mut self, file_path: &str) -> Result<(), Box<dyn Error>> {
         let rom_data =
             std::fs::read(file_path).map_err(|e| format!("cannot read ROM '{file_path}': {e}"))?;
         validate_rom_size(rom_data.len())?;
         self.memory.copy_from(0, &rom_data);
+        self.rom = rom_data;
+        self.state_path = state::state_path_for(file_path.as_ref());
         Ok(())
     }
 
+    /// Restart the loaded ROM from a clean memory.
+    pub fn reset(&mut self) {
+        self.memory.clear();
+        self.memory.copy_from(0, &self.rom);
+        self.cpu = Cpu::new();
+        self.flush_audio();
+    }
+
+    pub fn save_state(&self) -> Result<(), String> {
+        state::save_state(&self.state_path, &self.memory)
+    }
+
+    pub fn load_state(&mut self) -> Result<(), String> {
+        state::load_state(&self.state_path, &mut self.memory)?;
+        self.flush_audio();
+        Ok(())
+    }
+
+    /// Drop the queued audio, so sound produced before a reset or a state load does not play.
+    fn flush_audio(&self) {
+        // Without a playing device nothing consumes the queue, and Sink::clear would block forever
+        if !self.audio_enabled {
+            return;
+        }
+        // Sink::clear leaves the sink paused
+        self.sink.clear();
+        if !self.paused {
+            self.sink.play();
+        }
+    }
+
+    fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+        if paused {
+            self.sink.pause();
+        } else {
+            self.sink.play();
+        }
+    }
+
+    /// Recreate the window in the other mode (windowed/fullscreen).
+    fn toggle_fullscreen(&mut self) -> Result<(), Box<dyn Error>> {
+        self.window = create_window(self.scale, !self.fullscreen)
+            .map_err(|e| format!("cannot create window: {e}"))?;
+        self.fullscreen = !self.fullscreen;
+        Ok(())
+    }
+
+    fn update_title(&mut self, fps: f32) {
+        self.window.set_title(&format_title(fps, self.paused));
+    }
+
     /// Process a single frame of the VM, handling input, CPU ticks, audio, and rendering.
-    pub fn process_frame(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+    pub fn process_frame(&mut self) -> Result<(), Box<dyn Error>> {
         // Handle keyboard events
         self.keyboard_handler
             .handle_events(&self.window, &mut self.memory);
@@ -84,7 +184,9 @@ impl VirtualMachine {
         self.cpu.tick(&mut self.memory);
 
         // Append audio samples from the memory to the audio sink
-        self.audio_handler.append_samples(&self.memory, &self.sink);
+        if self.audio_enabled {
+            self.audio_handler.append_samples(&self.memory, &self.sink);
+        }
 
         // Render the screen frame
         self.screen_handler
@@ -93,25 +195,86 @@ impl VirtualMachine {
         Ok(())
     }
 
-    pub fn run(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+    /// Handle the emulator controls. Returns true when a single frame must be executed while paused.
+    fn handle_controls(&mut self, screenshot_index: &mut u32, fps: &mut FpsCounter) -> bool {
+        let pressed = |window: &Window, key| window.is_key_pressed(key, KeyRepeat::No);
+
+        if pressed(&self.window, PAUSE_KEY) {
+            self.set_paused(!self.paused);
+            fps.reset(Instant::now());
+            self.update_title(fps.last());
+        }
+        if pressed(&self.window, RESET_KEY) {
+            self.reset();
+            notify(Ok("ROM restarted".to_string()));
+        }
+        if pressed(&self.window, SAVE_STATE_KEY) {
+            let path = self.state_path.display().to_string();
+            notify(
+                self.save_state()
+                    .map(|()| format!("State saved to '{path}'"))
+                    .map_err(Into::into),
+            );
+        }
+        if pressed(&self.window, LOAD_STATE_KEY) {
+            let path = self.state_path.display().to_string();
+            notify(
+                self.load_state()
+                    .map(|()| format!("State loaded from '{path}'"))
+                    .map_err(Into::into),
+            );
+        }
+        if pressed(&self.window, FULLSCREEN_KEY) {
+            let result = self.toggle_fullscreen();
+            self.update_title(fps.last());
+            notify(result.map(|()| {
+                if self.fullscreen {
+                    "Fullscreen on".to_string()
+                } else {
+                    "Fullscreen off".to_string()
+                }
+            }));
+        }
+        if pressed(&self.window, SCREENSHOT_KEY) {
+            let result = self
+                .screen_handler
+                .save_screen_png(&self.memory, *screenshot_index);
+            if result.is_ok() {
+                *screenshot_index += 1;
+            }
+            notify(result.map(|()| "Screenshot saved".to_string()));
+        }
+
+        self.paused && pressed(&self.window, STEP_KEY)
+    }
+
+    pub fn run(&mut self) -> Result<(), Box<dyn Error>> {
         let frame_duration = Duration::from_secs_f64(1.0 / self.frame_rate as f64);
         let sleeper = SpinSleeper::default();
         let mut next_frame = Instant::now() + frame_duration;
         let mut last_warning: Option<Instant> = None;
         let mut screenshot_index = 1;
+        let mut fps = FpsCounter::new(Instant::now());
         // Main loop for the VM
-        while self.window.is_open() && !self.window.is_key_down(minifb::Key::Escape) {
-            self.process_frame()?;
-            // Save a screenshot when the screenshot key is pressed
-            if self
-                .window
-                .is_key_pressed(SCREENSHOT_KEY, minifb::KeyRepeat::No)
-            {
+        while self.window.is_open() && !self.window.is_key_down(Key::Escape) {
+            let step = self.handle_controls(&mut screenshot_index, &mut fps);
+
+            if !self.paused || step {
+                self.process_frame()?;
+                fps.record_frame();
+            } else {
+                // Keep the window responsive and showing the current frame
                 self.screen_handler
-                    .save_screen_png(&self.memory, screenshot_index)?;
-                screenshot_index += 1;
+                    .render_frame(&self.memory, &mut self.window)?;
             }
+
             let now = Instant::now();
+            if let Some(value) = fps.poll(now)
+                && !self.paused
+            {
+                self.update_title(value);
+            }
+
             match schedule_next_frame(next_frame, now, frame_duration) {
                 FrameSchedule::OnTime { next } => {
                     sleeper.sleep(next_frame - now);
@@ -128,6 +291,66 @@ impl VirtualMachine {
             }
         }
         Ok(())
+    }
+}
+
+/// Prints the outcome of a user action without interrupting the emulation.
+fn notify(result: Result<String, Box<dyn Error>>) {
+    match result {
+        Ok(message) => println!("{message}"),
+        Err(e) => eprintln!("Error: {e}"),
+    }
+}
+
+/// Window title shown while running, with the measured frame rate.
+pub fn format_title(fps: f32, paused: bool) -> String {
+    if paused {
+        format!("{WINDOW_TITLE} - PAUSED")
+    } else {
+        format!("{WINDOW_TITLE} - {fps:.1} fps")
+    }
+}
+
+/// Measures the number of frames executed per second.
+pub struct FpsCounter {
+    window_start: Instant,
+    frames: u32,
+    last: f32,
+}
+
+impl FpsCounter {
+    pub fn new(now: Instant) -> Self {
+        Self {
+            window_start: now,
+            frames: 0,
+            last: 0.0,
+        }
+    }
+
+    pub fn record_frame(&mut self) {
+        self.frames += 1;
+    }
+
+    /// Restart the measurement window.
+    pub fn reset(&mut self, now: Instant) {
+        self.window_start = now;
+        self.frames = 0;
+    }
+
+    /// Last measured value.
+    pub fn last(&self) -> f32 {
+        self.last
+    }
+
+    /// Returns the frame rate once per measurement interval.
+    pub fn poll(&mut self, now: Instant) -> Option<f32> {
+        let elapsed = now.duration_since(self.window_start);
+        if elapsed < FPS_INTERVAL {
+            return None;
+        }
+        self.last = self.frames as f32 / elapsed.as_secs_f32();
+        self.reset(now);
+        Some(self.last)
     }
 }
 
@@ -172,6 +395,30 @@ pub fn validate_rom_size(len: usize) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fps_counter_reports_once_per_interval() {
+        let start = Instant::now();
+        let mut fps = FpsCounter::new(start);
+        for _ in 0..30 {
+            fps.record_frame();
+        }
+        assert_eq!(fps.poll(start + Duration::from_millis(500)), None);
+        for _ in 0..30 {
+            fps.record_frame();
+        }
+        let value = fps.poll(start + Duration::from_secs(1)).unwrap();
+        assert!((value - 60.0).abs() < 0.01, "{value}");
+        assert_eq!(fps.last(), value);
+        // A new window starts after each report
+        assert_eq!(fps.poll(start + Duration::from_millis(1500)), None);
+    }
+
+    #[test]
+    fn title_shows_fps_or_pause() {
+        assert!(format_title(59.96, false).ends_with("60.0 fps"));
+        assert!(format_title(60.0, true).ends_with("PAUSED"));
+    }
 
     #[test]
     fn rom_size_limit() {

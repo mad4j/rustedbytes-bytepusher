@@ -1,8 +1,12 @@
 use clap::{Parser, ValueEnum};
-use minifb::{Scale, Window, WindowOptions};
+use minifb::Scale;
 use rodio::{OutputStream, Sink};
 
-use rustedbytes_bytepusher::vm::{self, FRAME_RATE, SCREEN_HEIGHT, SCREEN_WIDTH};
+use std::path::PathBuf;
+
+use rustedbytes_bytepusher::keyboard::KeyMap;
+use rustedbytes_bytepusher::vm::{self, FRAME_RATE, VmConfig};
+use rustedbytes_bytepusher::window::create_window;
 
 /// Window scaling factors supported by the CLI
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -46,6 +50,12 @@ struct Args {
     /// Emulation speed in frames per second (audio pitch follows)
     #[arg(long, default_value_t = FRAME_RATE, value_parser = clap::value_parser!(u32).range(1..=240))]
     fps: u32,
+    /// Start in fullscreen mode (toggle with F11)
+    #[arg(long)]
+    fullscreen: bool,
+    /// Keypad configuration file, with lines like "5 = Up"
+    #[arg(long, value_name = "FILE")]
+    keymap: Option<PathBuf>,
 }
 
 fn parse_volume(value: &str) -> Result<f32, String> {
@@ -59,44 +69,11 @@ fn parse_volume(value: &str) -> Result<f32, String> {
     }
 }
 
-/// Sets the window icon from the icon resource embedded in the executable (ID 1).
-#[cfg(windows)]
-fn set_window_icon(window: &Window) {
-    use winapi::shared::minwindef::{LPARAM, WPARAM};
-    use winapi::um::libloaderapi::GetModuleHandleW;
-    use winapi::um::winuser::{
-        GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SM_CXICON,
-        SM_CXSMICON, SM_CYICON, SM_CYSMICON, SendMessageW, WM_SETICON,
-    };
-
-    unsafe {
-        let hinstance = GetModuleHandleW(std::ptr::null());
-        let hwnd = window.get_window_handle() as winapi::shared::windef::HWND;
-        // MAKEINTRESOURCE(1)
-        let resource = std::ptr::without_provenance::<u16>(1);
-
-        for (kind, cx, cy) in [
-            (ICON_SMALL, SM_CXSMICON, SM_CYSMICON),
-            (ICON_BIG, SM_CXICON, SM_CYICON),
-        ] {
-            let icon = LoadImageW(
-                hinstance,
-                resource,
-                IMAGE_ICON,
-                GetSystemMetrics(cx),
-                GetSystemMetrics(cy),
-                LR_DEFAULTCOLOR,
-            );
-            if !icon.is_null() {
-                SendMessageW(hwnd, WM_SETICON, kind as WPARAM, icon as LPARAM);
-            }
-        }
-    }
-}
-
 /// Audio output whose backend (stream or idle queue) must outlive the sink.
 struct Audio {
     sink: Sink,
+    /// True when a device is actually playing the sink.
+    enabled: bool,
     _backend: Box<dyn std::any::Any>,
 }
 
@@ -106,6 +83,7 @@ fn open_audio(args: &Args) -> Audio {
         let (sink, queue) = Sink::new_idle();
         Audio {
             sink,
+            enabled: false,
             _backend: Box::new(queue),
         }
     };
@@ -118,6 +96,7 @@ fn open_audio(args: &Args) -> Audio {
         Ok((stream, handle)) => match Sink::try_new(&handle) {
             Ok(sink) => Audio {
                 sink,
+                enabled: true,
                 _backend: Box::new(stream),
             },
             Err(e) => {
@@ -134,25 +113,34 @@ fn open_audio(args: &Args) -> Audio {
     audio
 }
 
+fn load_key_map(path: Option<&PathBuf>) -> Result<KeyMap, String> {
+    let Some(path) = path else {
+        return Ok(KeyMap::default());
+    };
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read keymap '{}': {e}", path.display()))?;
+    KeyMap::parse(&text).map_err(|e| format!("invalid keymap '{}': {e}", path.display()))
+}
+
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
 
-    let window = Window::new(
-        "RustedBytes - BytePusherVM",
-        SCREEN_WIDTH,
-        SCREEN_HEIGHT,
-        WindowOptions {
-            scale: args.scale.into(),
-            ..WindowOptions::default()
-        },
-    )
-    .map_err(|e| format!("cannot create window: {e}"))?;
-    #[cfg(windows)]
-    set_window_icon(&window);
+    let key_map = load_key_map(args.keymap.as_ref())?;
+
+    let scale = Scale::from(args.scale);
+    let window =
+        create_window(scale, args.fullscreen).map_err(|e| format!("cannot create window: {e}"))?;
 
     let audio = open_audio(&args);
 
-    let mut vm = vm::VirtualMachine::new(window, audio.sink, args.fps);
+    let config = VmConfig {
+        frame_rate: args.fps,
+        scale,
+        fullscreen: args.fullscreen,
+        key_map,
+        audio_enabled: audio.enabled,
+    };
+    let mut vm = vm::VirtualMachine::new(window, audio.sink, config);
 
     vm.load_rom(&args.rom)?;
     vm.run()?;

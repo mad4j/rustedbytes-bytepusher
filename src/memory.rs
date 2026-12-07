@@ -17,6 +17,11 @@ impl Memory {
         self.data[offset..offset + rom.len()].copy_from_slice(rom);
     }
 
+    /// Resets every byte to zero.
+    pub fn clear(&mut self) {
+        self.data.fill(0);
+    }
+
     #[inline(always)]
     pub fn read_24_bits(&self, addr: usize) -> usize {
         ((self.data[addr] as usize) << 16)
@@ -132,6 +137,14 @@ mod tests {
 
         assert_eq!(mem.data[0], 0xAB);
         assert_eq!(mem.data[1], 0xCD);
+    }
+
+    #[test]
+    fn test_clear() {
+        let mut mem = Memory::new(8);
+        mem.copy_from(0, &[1, 2, 3]);
+        mem.clear();
+        assert!(mem.data.iter().all(|&b| b == 0));
     }
 
     #[test]

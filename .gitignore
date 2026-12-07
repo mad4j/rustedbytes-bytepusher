@@ -19,3 +19,6 @@ target/
 # Added by cargo
 
 /target
+
+# Save states created with F6
+*.state
