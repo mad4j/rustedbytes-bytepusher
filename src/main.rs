@@ -24,8 +24,8 @@ fn set_window_icon(window: &Window) {
     use winapi::shared::minwindef::{LPARAM, WPARAM};
     use winapi::um::libloaderapi::GetModuleHandleW;
     use winapi::um::winuser::{
-        ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SM_CXICON, SM_CXSMICON,
-        SM_CYICON, SM_CYSMICON, SendMessageW, WM_SETICON, GetSystemMetrics,
+        GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SM_CXICON,
+        SM_CXSMICON, SM_CYICON, SM_CYSMICON, SendMessageW, WM_SETICON,
     };
 
     unsafe {
@@ -61,10 +61,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         1 => Scale::X1,
         2 => Scale::X2,
         _ => {
-            eprintln!(
-                "Invalid scale value: {}. Allowed values: 1, 2.",
-                args.scale
-            );
+            eprintln!("Invalid scale value: {}. Allowed values: 1, 2.", args.scale);
             std::process::exit(1);
         }
     };

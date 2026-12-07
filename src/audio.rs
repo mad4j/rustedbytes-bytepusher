@@ -22,6 +22,13 @@ impl Default for AudioConfig {
     }
 }
 
+/// Numero massimo di buffer in coda nel sink (~16 ms ciascuno) prima di scartare i nuovi.
+pub const MAX_QUEUED_BUFFERS: usize = 4;
+
+fn should_append(queued_buffers: usize) -> bool {
+    queued_buffers < MAX_QUEUED_BUFFERS
+}
+
 pub struct AudioHandler {
     config: AudioConfig,
     memory_register_addr: usize,
@@ -43,13 +50,16 @@ impl AudioHandler {
         }
     }
 
-    /// Recupera il buffer dalla memoria e lo aggiunge al sink se contiene dati non-zero
+    /// Recupera il buffer dalla memoria e lo aggiunge al sink.
+    /// I buffer silenziosi vengono accodati comunque, per non perdere la sincronia con il video;
+    /// il buffer viene scartato solo se il sink ha già troppi buffer in coda (latenza crescente).
     pub fn append_samples(&self) {
-        let buffer = self.get_sample_buffer();
-        if buffer.iter().any(|&sample| sample != 0) {
-            let source = SampleBufferSource::new(buffer, self.config.clone());
-            self.sink.borrow_mut().append(source);
+        let sink = self.sink.borrow_mut();
+        if !should_append(sink.len()) {
+            return;
         }
+        let source = SampleBufferSource::new(self.get_sample_buffer(), self.config.clone());
+        sink.append(source);
     }
 
     pub fn get_sample_buffer(&self) -> [u8; AUDIO_BUFFER_SIZE] {
@@ -117,5 +127,31 @@ impl<const N: usize> Iterator for SampleBufferSource<N> {
             self.index += 1;
             Self::convert_sample(sample)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn convert_sample_is_signed_and_centered_on_zero() {
+        assert_eq!(SampleBufferSource::<1>::convert_sample(0x00), 0);
+        assert!(SampleBufferSource::<1>::convert_sample(0x7F) > 0);
+        assert!(SampleBufferSource::<1>::convert_sample(0x80) < 0);
+        assert!(SampleBufferSource::<1>::convert_sample(0xFF) < 0);
+    }
+
+    #[test]
+    fn source_yields_whole_buffer_then_ends() {
+        let source = SampleBufferSource::new([0u8, 1, 2, 3], AudioConfig::default());
+        assert_eq!(source.count(), 4);
+    }
+
+    #[test]
+    fn silent_buffers_are_still_queued_until_limit() {
+        assert!(should_append(0));
+        assert!(should_append(MAX_QUEUED_BUFFERS - 1));
+        assert!(!should_append(MAX_QUEUED_BUFFERS));
     }
 }
