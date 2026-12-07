@@ -1,7 +1,8 @@
 [package]
 name = "rustedbytes-bytepusher"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
+rust-version = "1.88"
 authors = ["Daniele Olmisani <daniele.olmisani@gmail.com>"]
 description = "A complete BytePusher virtual machine implementation in Rust"
 license = "GPL-3.0"

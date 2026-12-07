@@ -73,7 +73,7 @@ impl ScreenHandler {
     }
 
     /// Borrows the pixel data of the current frame directly from memory.
-    fn screen_pixels(memory: &Memory, register_addr: usize) -> &[u8] {
+    pub fn screen_pixels(memory: &Memory, register_addr: usize) -> &[u8] {
         let graphics_addr = (memory[register_addr] as usize) << 16;
         &memory[graphics_addr..graphics_addr + SCREEN_BUFFER_SIZE]
     }
