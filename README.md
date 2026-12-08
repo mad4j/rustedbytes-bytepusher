@@ -87,6 +87,34 @@ The window is resizable and keeps the aspect ratio. The measured frame rate is s
 
 A save state is the whole 16 MiB memory of the VM, compressed with LZ4 (a mostly empty memory takes well under 1 MiB). States saved uncompressed by earlier versions can still be loaded.
 
+## Included ROMs
+
+The `roms` directory contains these programs, listed in the [BytePusher page on esolangs.org](https://esolangs.org/wiki/BytePusher) (except `Noise`, `RandomPattern` and `Lenna`). Run any of them with `cargo run --release -- roms/<file>`.
+
+| ROM | Description | Author |
+|---|---|---|
+| `Palette_Test.BytePusher` | Shows the colors of all 256 possible pixel values; the last 40 are unused and must be black | Javamannen |
+| `Keyboard_Test.BytePusher` | Shows the state of the sixteen keypad keys | Javamannen |
+| `Audio_Test.BytePusher` | Plays 8 bars of music in a loop, drawing the waveform like an oscilloscope | Javamannen |
+| `Scrolling_Logo.BytePusher` | Scrolling BytePusher logo that wraps around the screen edges | Javamannen |
+| `Sine_Scroller.BytePusher` | Multi-colored sine scroller | Javamannen |
+| `Sprites.BytePusher` | Sprites moving in several patterns over a background image | Javamannen |
+| `Munching_Squares.BytePusher` | The "munching squares" display hack, written in PUSHEM | Zzo38 |
+| `Invert_Loop_Sine.BytePusher` | Alternative audio test | Ben Russell |
+| `Nyan.BytePusher` | "Nyan Cat" animation, without sound | Nucular |
+| `Langton_Ant.BytePusher` | Langton's Ant cellular automaton | Julien Delplanque |
+| `fire.BytePusher` | Animated fire effect (1632 bytes, designed for 30 fps) | Blashyrkh |
+| `snow.bp` | Snowfall simulation in 9728 bytes | True-grue |
+| `Snake.BytePusher` | Playable Snake game with title and game over screens. Any key starts the game; with the default keypad layout move with `W` (up), `Q`/`A` (left), `E`/`D` (right) and `S` (down) | Mad4J |
+| `Catwalk.BytePusher` | Video test ROM | Mad4J |
+| `Noise.BytePusher` | Video test ROM with random noise | Mad4J |
+| `AnimatedNoise.BytePusher` | Animated random noise over 4 different frames | Mad4J |
+| `Evy.BytePusher` | Image test ROM | Mad4J |
+| `Lenna.BytePusher` | Image test ROM | Mad4J |
+| `RandomPattern.BytePusher` | Image test ROM with a random pattern | Mad4J |
+
+The ROMs by Mad4J are built with [rustedbytes-bytepusher-rombuilder](https://github.com/mad4j/rustedbytes-bytepusher-rombuilder).
+
 ## Implementation
 
 ![RustedBytes - BytePusher VM architecture](docs/components.png)
