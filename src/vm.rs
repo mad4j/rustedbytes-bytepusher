@@ -40,6 +40,12 @@ pub const SAVE_STATE_KEY: Key = Key::F6;
 pub const LOAD_STATE_KEY: Key = Key::F7;
 pub const FULLSCREEN_KEY: Key = Key::F11;
 pub const SCREENSHOT_KEY: Key = Key::F12;
+pub const MUTE_KEY: Key = Key::F8;
+pub const VOLUME_UP_KEY: Key = Key::PageUp;
+pub const VOLUME_DOWN_KEY: Key = Key::PageDown;
+
+/// Volume change applied by each press of the volume keys.
+pub const VOLUME_STEP: f32 = 0.1;
 
 const WARNING_INTERVAL: Duration = Duration::from_secs(1);
 const FPS_INTERVAL: Duration = Duration::from_secs(1);
@@ -50,6 +56,8 @@ pub struct VmConfig {
     pub scale: Scale,
     pub fullscreen: bool,
     pub key_map: KeyMap,
+    /// Initial audio volume, from 0.0 to 1.0.
+    pub volume: f32,
     /// False when no audio device is playing the sink (muted or unavailable).
     pub audio_enabled: bool,
 }
@@ -61,6 +69,7 @@ impl Default for VmConfig {
             scale: Scale::X1,
             fullscreen: false,
             key_map: KeyMap::default(),
+            volume: 1.0,
             audio_enabled: true,
         }
     }
@@ -81,6 +90,8 @@ pub struct VirtualMachine {
     fullscreen: bool,
     paused: bool,
     audio_enabled: bool,
+    volume: f32,
+    muted: bool,
     /// Copy of the loaded ROM, used to restart it on reset.
     rom: Vec<u8>,
     state_path: PathBuf,
@@ -90,7 +101,7 @@ pub struct VirtualMachine {
 /// This struct encapsulates the VM's components and provides methods to load ROMs and process frames.
 impl VirtualMachine {
     pub fn new(window: Window, sink: Player, config: VmConfig) -> Self {
-        Self {
+        let vm = Self {
             window,
             sink,
             cpu: Cpu::new(),
@@ -106,20 +117,33 @@ impl VirtualMachine {
             fullscreen: config.fullscreen,
             paused: false,
             audio_enabled: config.audio_enabled,
+            volume: config.volume.clamp(0.0, 1.0),
+            muted: false,
             rom: Vec::new(),
             state_path: state::state_path_for("bytepusher".as_ref()),
-        }
+        };
+        vm.apply_volume();
+        vm
+    }
+
+    /// Set the sink volume from the current volume and mute state.
+    fn apply_volume(&self) {
+        self.sink
+            .set_volume(if self.muted { 0.0 } else { self.volume });
     }
 
     /// Load a ROM file into the VM's memory.
     pub fn load_rom(&mut self, file_path: &str) -> Result<(), Box<dyn Error>> {
-        let rom_data =
-            std::fs::read(file_path).map_err(|e| format!("cannot read ROM '{file_path}': {e}"))?;
-        validate_rom_size(rom_data.len())?;
+        let rom_data = read_rom(file_path)?;
+        self.load_rom_data(file_path, rom_data);
+        Ok(())
+    }
+
+    /// Load an already read (and validated) ROM into the VM's memory.
+    pub fn load_rom_data(&mut self, file_path: &str, rom_data: Vec<u8>) {
         self.memory.copy_from(0, &rom_data);
         self.rom = rom_data;
         self.state_path = state::state_path_for(file_path.as_ref());
-        Ok(())
     }
 
     /// Restart the loaded ROM from a clean memory.
@@ -174,6 +198,16 @@ impl VirtualMachine {
         self.window.set_title(&format_title(fps, self.paused));
     }
 
+    fn audio_message(&self) -> Result<String, Box<dyn Error>> {
+        if !self.audio_enabled {
+            Err("audio is disabled".into())
+        } else if self.muted {
+            Ok("Audio muted".to_string())
+        } else {
+            Ok(format!("Volume {:.0}%", self.volume * 100.0))
+        }
+    }
+
     /// Process a single frame of the VM, handling input, CPU ticks, audio, and rendering.
     pub fn process_frame(&mut self) -> Result<(), Box<dyn Error>> {
         // Handle keyboard events
@@ -196,7 +230,7 @@ impl VirtualMachine {
     }
 
     /// Handle the emulator controls. Returns true when a single frame must be executed while paused.
-    fn handle_controls(&mut self, screenshot_index: &mut u32, fps: &mut FpsCounter) -> bool {
+    fn handle_controls(&mut self, fps: &mut FpsCounter) -> bool {
         let pressed = |window: &Window, key| window.is_key_pressed(key, KeyRepeat::No);
 
         if pressed(&self.window, PAUSE_KEY) {
@@ -236,13 +270,24 @@ impl VirtualMachine {
             }));
         }
         if pressed(&self.window, SCREENSHOT_KEY) {
-            let result = self
-                .screen_handler
-                .save_screen_png(&self.memory, *screenshot_index);
-            if result.is_ok() {
-                *screenshot_index += 1;
+            let result = self.screen_handler.save_screen_png(&self.memory);
+            notify(result.map(|name| format!("Screenshot saved to '{name}'")));
+        }
+        if pressed(&self.window, MUTE_KEY) {
+            self.muted = !self.muted;
+            self.apply_volume();
+            notify(self.audio_message());
+        }
+        for (key, delta) in [
+            (VOLUME_UP_KEY, VOLUME_STEP),
+            (VOLUME_DOWN_KEY, -VOLUME_STEP),
+        ] {
+            if pressed(&self.window, key) {
+                self.volume = adjust_volume(self.volume, delta);
+                self.muted = false;
+                self.apply_volume();
+                notify(self.audio_message());
             }
-            notify(result.map(|()| "Screenshot saved".to_string()));
         }
 
         self.paused && pressed(&self.window, STEP_KEY)
@@ -253,11 +298,10 @@ impl VirtualMachine {
         let sleeper = SpinSleeper::default();
         let mut next_frame = Instant::now() + frame_duration;
         let mut last_warning: Option<Instant> = None;
-        let mut screenshot_index = 1;
         let mut fps = FpsCounter::new(Instant::now());
         // Main loop for the VM
         while self.window.is_open() && !self.window.is_key_down(Key::Escape) {
-            let step = self.handle_controls(&mut screenshot_index, &mut fps);
+            let step = self.handle_controls(&mut fps);
 
             if !self.paused || step {
                 self.process_frame()?;
@@ -381,6 +425,19 @@ pub fn schedule_next_frame(
     }
 }
 
+/// Reads a ROM file and checks that it fits in memory.
+pub fn read_rom(file_path: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+    let rom_data =
+        std::fs::read(file_path).map_err(|e| format!("cannot read ROM '{file_path}': {e}"))?;
+    validate_rom_size(rom_data.len())?;
+    Ok(rom_data)
+}
+
+/// Returns the volume moved by `delta`, kept within 0.0..=1.0 and rounded to 1%.
+pub fn adjust_volume(volume: f32, delta: f32) -> f32 {
+    ((volume + delta).clamp(0.0, 1.0) * 100.0).round() / 100.0
+}
+
 /// Ensures the ROM fits in the addressable memory.
 pub fn validate_rom_size(len: usize) -> Result<(), String> {
     if len > MEMORY_SIZE {
@@ -418,6 +475,16 @@ mod tests {
     fn title_shows_fps_or_pause() {
         assert!(format_title(59.96, false).ends_with("60.0 fps"));
         assert!(format_title(60.0, true).ends_with("PAUSED"));
+    }
+
+    #[test]
+    fn volume_adjustment_is_clamped() {
+        assert_eq!(adjust_volume(0.5, VOLUME_STEP), 0.6);
+        assert_eq!(adjust_volume(0.95, VOLUME_STEP), 1.0);
+        assert_eq!(adjust_volume(0.05, -VOLUME_STEP), 0.0);
+        // Repeated steps do not accumulate floating point error
+        let volume = (0..7).fold(0.0, |v, _| adjust_volume(v, VOLUME_STEP));
+        assert_eq!(volume, 0.7);
     }
 
     #[test]

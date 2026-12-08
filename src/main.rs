@@ -92,7 +92,7 @@ fn open_audio(args: &Args) -> Audio {
         return silent();
     }
 
-    let audio = match DeviceSinkBuilder::open_default_sink() {
+    match DeviceSinkBuilder::open_default_sink() {
         Ok(mut device) => {
             // The device is kept for the whole run: do not print anything when it is closed
             device.log_on_drop(false);
@@ -106,9 +106,7 @@ fn open_audio(args: &Args) -> Audio {
             eprintln!("Warning: no audio output available ({e}); audio disabled.");
             silent()
         }
-    };
-    audio.sink.set_volume(args.volume);
-    audio
+    }
 }
 
 fn load_key_map(path: Option<&PathBuf>) -> Result<KeyMap, String> {
@@ -124,6 +122,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
 
     let key_map = load_key_map(args.keymap.as_ref())?;
+    // Fail on a bad ROM before opening the window and the audio device
+    let rom = vm::read_rom(&args.rom)?;
 
     let scale = Scale::from(args.scale);
     let window =
@@ -137,10 +137,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         fullscreen: args.fullscreen,
         key_map,
         audio_enabled: audio.enabled,
+        volume: args.volume,
     };
     let mut vm = vm::VirtualMachine::new(window, audio.sink, config);
 
-    vm.load_rom(&args.rom)?;
+    vm.load_rom_data(&args.rom, rom);
     vm.run()?;
 
     Ok(())

@@ -4,12 +4,22 @@ use crate::{
 };
 use image::{ImageBuffer, Rgb};
 use minifb::Window;
+use std::path::Path;
+
+/// First index not used by a screenshot, given a predicate telling whether a file exists.
+fn free_screenshot_name(start: u32, exists: impl Fn(&str) -> bool) -> (u32, String) {
+    (start..)
+        .map(|index| (index, format!("screenshot_{index:04}.png")))
+        .find(|(_, name)| !exists(name))
+        .expect("screenshot index space exhausted")
+}
 
 pub struct ScreenHandler {
     pub palette: [u32; 256],
     pub memory_register_addr: usize,
     /// Reusable ARGB buffer, so no allocation or intermediate copy is needed per frame.
     frame: Vec<u32>,
+    next_screenshot: u32,
 }
 
 impl ScreenHandler {
@@ -18,6 +28,7 @@ impl ScreenHandler {
             palette: Self::init_palette(),
             memory_register_addr,
             frame: vec![0; SCREEN_BUFFER_SIZE],
+            next_screenshot: 1,
         }
     }
 
@@ -37,11 +48,20 @@ impl ScreenHandler {
         Ok(())
     }
 
+    /// Saves the current frame to the first `screenshot_NNNN.png` that does not exist yet,
+    /// so screenshots of previous runs are never overwritten. Returns the file name.
     pub fn save_screen_png(
-        &self,
+        &mut self,
         memory: &Memory,
-        file_index: u32,
-    ) -> Result<(), Box<dyn std::error::Error>> {
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let (index, filename) =
+            free_screenshot_name(self.next_screenshot, |name| Path::new(name).exists());
+        self.save_png(memory, &filename)?;
+        self.next_screenshot = index + 1;
+        Ok(filename)
+    }
+
+    fn save_png(&self, memory: &Memory, filename: &str) -> Result<(), Box<dyn std::error::Error>> {
         let pixels = Self::screen_pixels(memory, self.memory_register_addr);
         let mut img_buf = ImageBuffer::new(SCREEN_WIDTH as u32, SCREEN_HEIGHT as u32);
         for (i, pixel) in pixels.iter().enumerate() {
@@ -53,8 +73,7 @@ impl ScreenHandler {
             let y = (i / SCREEN_WIDTH) as u32;
             img_buf.put_pixel(x, y, Rgb([r, g, b]));
         }
-        let filename = format!("screenshot_{:04}.png", file_index);
-        img_buf.save(&filename)?;
+        img_buf.save(filename)?;
         Ok(())
     }
 
@@ -93,6 +112,14 @@ mod tests {
         assert_eq!(palette[36], 0x330000);
         assert_eq!(palette[215], 0xFFFFFF);
         assert!(palette[216..].iter().all(|&c| c == 0));
+    }
+
+    #[test]
+    fn screenshot_name_skips_existing_files() {
+        let taken = ["screenshot_0001.png", "screenshot_0002.png"];
+        let (index, name) = free_screenshot_name(1, |n| taken.contains(&n));
+        assert_eq!((index, name.as_str()), (3, "screenshot_0003.png"));
+        assert_eq!(free_screenshot_name(7, |_| false).0, 7);
     }
 
     #[test]

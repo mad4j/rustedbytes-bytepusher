@@ -77,13 +77,15 @@ Accepted keys: letters, digits, `NumPad0`-`NumPad9`, `Up`, `Down`, `Left`, `Righ
 | `F6` | Save the state to `<rom name>.state` in the current directory |
 | `F7` | Load the state saved with `F6` |
 | `F11` | Toggle fullscreen |
-| `F12` | Save a screenshot as `screenshot_NNNN.png` in the current directory |
+| `F12` | Save a screenshot as `screenshot_NNNN.png` in the current directory (existing files are never overwritten) |
+| `F8` | Mute / unmute the audio |
+| `Page Up` / `Page Down` | Raise / lower the volume by 10% |
 
 The window is resizable and keeps the aspect ratio. The measured frame rate is shown in the window title.
 
 > **Note:** the windowing library has no native fullscreen mode. Fullscreen is a borderless window scaled by the largest integer factor that fits the screen, so it may not fill the whole screen.
 
-A save state is the whole 16 MiB memory of the VM, saved without compression.
+A save state is the whole 16 MiB memory of the VM, compressed with LZ4 (a mostly empty memory takes well under 1 MiB). States saved uncompressed by earlier versions can still be loaded.
 
 ## Implementation
 
