@@ -1,5 +1,5 @@
 use minifb::{Key, KeyRepeat, Scale, Window};
-use rodio::Sink;
+use rodio::Player;
 use spin_sleep::SpinSleeper;
 use std::error::Error;
 use std::path::PathBuf;
@@ -70,7 +70,7 @@ impl Default for VmConfig {
 /// It owns the window, the audio sink, the memory and the handlers operating on them.
 pub struct VirtualMachine {
     pub window: Window,
-    pub sink: Sink,
+    pub sink: Player,
     pub cpu: Cpu,
     pub memory: Memory,
     pub audio_handler: AudioHandler,
@@ -89,7 +89,7 @@ pub struct VirtualMachine {
 /// Implementation of the VirtualMachine
 /// This struct encapsulates the VM's components and provides methods to load ROMs and process frames.
 impl VirtualMachine {
-    pub fn new(window: Window, sink: Sink, config: VmConfig) -> Self {
+    pub fn new(window: Window, sink: Player, config: VmConfig) -> Self {
         Self {
             window,
             sink,
@@ -142,11 +142,11 @@ impl VirtualMachine {
 
     /// Drop the queued audio, so sound produced before a reset or a state load does not play.
     fn flush_audio(&self) {
-        // Without a playing device nothing consumes the queue, and Sink::clear would block forever
+        // Without a playing device nothing consumes the queue, and Player::clear would block forever
         if !self.audio_enabled {
             return;
         }
-        // Sink::clear leaves the sink paused
+        // Player::clear leaves the sink paused
         self.sink.clear();
         if !self.paused {
             self.sink.play();

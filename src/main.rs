@@ -1,6 +1,6 @@
 use clap::{Parser, ValueEnum};
 use minifb::Scale;
-use rodio::{OutputStream, Sink};
+use rodio::{DeviceSinkBuilder, Player};
 
 use std::path::PathBuf;
 
@@ -69,9 +69,9 @@ fn parse_volume(value: &str) -> Result<f32, String> {
     }
 }
 
-/// Audio output whose backend (stream or idle queue) must outlive the sink.
+/// Audio output whose backend (device stream or idle queue) must outlive the player.
 struct Audio {
-    sink: Sink,
+    sink: Player,
     /// True when a device is actually playing the sink.
     enabled: bool,
     _backend: Box<dyn std::any::Any>,
@@ -80,7 +80,7 @@ struct Audio {
 /// Opens the default audio device; falls back to a silent sink when muted or unavailable.
 fn open_audio(args: &Args) -> Audio {
     let silent = || {
-        let (sink, queue) = Sink::new_idle();
+        let (sink, queue) = Player::new();
         Audio {
             sink,
             enabled: false,
@@ -92,18 +92,16 @@ fn open_audio(args: &Args) -> Audio {
         return silent();
     }
 
-    let audio = match OutputStream::try_default() {
-        Ok((stream, handle)) => match Sink::try_new(&handle) {
-            Ok(sink) => Audio {
-                sink,
+    let audio = match DeviceSinkBuilder::open_default_sink() {
+        Ok(mut device) => {
+            // The device is kept for the whole run: do not print anything when it is closed
+            device.log_on_drop(false);
+            Audio {
+                sink: Player::connect_new(device.mixer()),
                 enabled: true,
-                _backend: Box::new(stream),
-            },
-            Err(e) => {
-                eprintln!("Warning: cannot create audio sink ({e}); audio disabled.");
-                silent()
+                _backend: Box::new(device),
             }
-        },
+        }
         Err(e) => {
             eprintln!("Warning: no audio output available ({e}); audio disabled.");
             silent()
